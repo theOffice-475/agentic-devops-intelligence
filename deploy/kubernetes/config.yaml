@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: project-one-config
+data:
+  API_ADDR: ":8080"
+  NATS_URL: "nats://nats:4222"
+  API_URL: "http://api:8080"
+  AI_RUNTIME_URL: "http://ai-runtime:8081"

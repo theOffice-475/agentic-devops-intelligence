@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: project-one
+resources:
+  - kubernetes
+configMapGenerator:
+  - name: otel-collector-config
+    files:
+      - observability/otel-collector.yaml
+  - name: prometheus-config
+    files:
+      - observability/prometheus.yaml
+  - name: loki-config
+    files:
+      - observability/loki.yaml
+  - name: tempo-config
+    files:
+      - observability/tempo.yaml
+  - name: grafana-datasources
+    files:
+      - observability/grafana/provisioning/datasources/datasources.yaml
+  - name: grafana-dashboard-provider
+    files:
+      - observability/grafana/provisioning/dashboards/dashboards.yaml
+  - name: grafana-dashboard
+    files:
+      - observability/grafana/dashboards/store-overview.json

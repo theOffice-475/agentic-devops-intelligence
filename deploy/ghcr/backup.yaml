@@ -1,0 +1,117 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: project-one-backup-config
+  namespace: project-one
+data:
+  S3_BUCKET: project-one-backups
+  S3_PREFIX: postgres
+  S3_ENDPOINT_URL: https://s3.example.com
+  AWS_DEFAULT_REGION: us-east-1
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: project-one-backup-secrets
+  namespace: project-one
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: project-one-store
+    kind: ClusterSecretStore
+  target:
+    name: project-one-backup-secrets
+    creationPolicy: Owner
+  data:
+    - secretKey: AWS_ACCESS_KEY_ID
+      remoteRef:
+        key: project-one/backup-access-key-id
+    - secretKey: AWS_SECRET_ACCESS_KEY
+      remoteRef:
+        key: project-one/backup-secret-access-key
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: project-one-postgres-backup
+  namespace: project-one
+spec:
+  schedule: "15 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 604800
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: ghcr.io/theoffice-475/agentic-devops-intelligence-backup:main
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: project-one-secrets
+                      key: database-url
+                - name: S3_BUCKET
+                  valueFrom:
+                    configMapKeyRef:
+                      name: project-one-backup-config
+                      key: S3_BUCKET
+                - name: S3_PREFIX
+                  valueFrom:
+                    configMapKeyRef:
+                      name: project-one-backup-config
+                      key: S3_PREFIX
+                - name: S3_ENDPOINT_URL
+                  valueFrom:
+                    configMapKeyRef:
+                      name: project-one-backup-config
+                      key: S3_ENDPOINT_URL
+                - name: AWS_DEFAULT_REGION
+                  valueFrom:
+                    configMapKeyRef:
+                      name: project-one-backup-config
+                      key: AWS_DEFAULT_REGION
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: project-one-backup-secrets
+                      key: AWS_ACCESS_KEY_ID
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: project-one-backup-secrets
+                      key: AWS_SECRET_ACCESS_KEY
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: 1
+                  memory: 512Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 256Mi

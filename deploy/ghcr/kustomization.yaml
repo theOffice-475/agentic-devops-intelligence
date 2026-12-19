@@ -1,0 +1,46 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: project-one
+resources:
+  - ../kubernetes
+  - external-secret.yaml
+  - ingress.yaml
+  - backup.yaml
+configMapGenerator:
+  - name: otel-collector-config
+    files:
+      - ../observability/otel-collector.yaml
+  - name: prometheus-config
+    files:
+      - ../observability/prometheus.yaml
+  - name: loki-config
+    files:
+      - ../observability/loki.yaml
+  - name: tempo-config
+    files:
+      - ../observability/tempo.yaml
+  - name: grafana-datasources
+    files:
+      - ../observability/grafana/provisioning/datasources/datasources.yaml
+  - name: grafana-dashboard-provider
+    files:
+      - ../observability/grafana/provisioning/dashboards/dashboards.yaml
+  - name: grafana-dashboard
+    files:
+      - ../observability/grafana/dashboards/store-overview.json
+images:
+  - name: project-one-api
+    newName: ghcr.io/theoffice-475/agentic-devops-intelligence-api
+    newTag: main
+  - name: project-one-ai-runtime
+    newName: ghcr.io/theoffice-475/agentic-devops-intelligence-ai-runtime
+    newTag: main
+  - name: project-one-web
+    newName: ghcr.io/theoffice-475/agentic-devops-intelligence-web
+    newTag: main
+  - name: project-one-demo-services
+    newName: ghcr.io/theoffice-475/agentic-devops-intelligence-demo-services
+    newTag: main
+  - name: project-one-backup
+    newName: ghcr.io/theoffice-475/agentic-devops-intelligence-backup
+    newTag: main

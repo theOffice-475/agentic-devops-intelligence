@@ -1,0 +1,29 @@
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Go
+bin/
+*.test
+coverage.out
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Unused root-level npm lockfile (the web app has its own lockfile)
+/package-lock.json
+
+# Node.js
+node_modules/
+dist/
+.next/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store

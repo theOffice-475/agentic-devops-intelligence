@@ -1,0 +1,342 @@
+name: project-one
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: project_one
+      POSTGRES_USER: project
+      POSTGRES_PASSWORD: project
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U project -d project_one"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats-data:/data
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_NUM_PARTITIONS: "3"
+      KAFKA_CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: on-failure
+
+  api:
+    build:
+      context: ../../backend
+    command: ["/app/api"]
+    environment:
+      API_ADDR: ":8080"
+      DATABASE_URL: postgres://project:project@postgres:5432/project_one?sslmode=disable
+      NATS_URL: nats://nats:4222
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-project-one-dev-token}
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://localhost:8080/health/ready >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  web:
+    build:
+      context: ../../web
+    ports:
+      - "5173:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: on-failure
+
+  worker:
+    build:
+      context: ../../backend
+    command: ["/app/worker"]
+    environment:
+      DATABASE_URL: postgres://project:project@postgres:5432/project_one?sslmode=disable
+      NATS_URL: nats://nats:4222
+      API_URL: http://api:8080
+      AI_RUNTIME_URL: http://ai-runtime:8081
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-project-one-dev-token}
+      AGENT_RUNTIME_TOKEN: ${AGENT_RUNTIME_TOKEN:-project-one-agent-dev-token}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_started
+      ai-runtime:
+        condition: service_started
+    restart: on-failure
+
+  ai-runtime:
+    build:
+      context: ../../ai-runtime
+    environment:
+      AGENT_RUNTIME_TOKEN: ${AGENT_RUNTIME_TOKEN:-project-one-agent-dev-token}
+    ports:
+      - "8081:8081"
+
+  order-service:
+    build:
+      context: ../../demo-services
+    command: ["uvicorn", "order_service.app:app", "--host", "0.0.0.0", "--port", "8082"]
+    environment:
+      SERVICE_NAME: order-service
+      DATABASE_URL: postgresql://project:project@postgres:5432/project_one
+      REDIS_URL: redis://redis:6379/0
+      PAYMENT_SERVICE_URL: http://payment-service:8083
+      OTEL_SERVICE_NAME: order-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+    ports:
+      - "8082:8082"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8082/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: on-failure
+
+  payment-service:
+    build:
+      context: ../../demo-services
+    command: ["uvicorn", "payment_service.app:app", "--host", "0.0.0.0", "--port", "8083"]
+    environment:
+      SERVICE_NAME: payment-service
+      DATABASE_URL: postgresql://project:project@postgres:5432/project_one
+      OTEL_SERVICE_NAME: payment-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+    ports:
+      - "8083:8083"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8083/health/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: on-failure
+
+  telemetry-seed:
+    build:
+      context: ../../demo-services
+    command: ["python", "-m", "demo.seed"]
+    environment:
+      API_URL: http://api:8080
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-project-one-dev-token}
+      DEMO_CONFIG_PATH: /shared/demo.json
+    volumes:
+      - demo-config:/shared
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: "no"
+
+  telemetry-detector:
+    build:
+      context: ../../demo-services
+    command: ["python", "-m", "demo.detector"]
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TELEMETRY_TOPIC: telemetry.detections
+      DEMO_CONFIG_PATH: /shared/demo.json
+      DETECTOR_POLL_SECONDS: "20"
+      ERROR_THRESHOLD: "3"
+      LATENCY_THRESHOLD_SECONDS: "0.8"
+      MIN_LATENCY_SAMPLES: "20"
+    volumes:
+      - demo-config:/shared:ro
+    depends_on:
+      telemetry-seed:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+    restart: on-failure
+
+  telemetry-anomaly-detector:
+    build:
+      context: ../../demo-services
+    command: ["python", "-m", "demo.anomaly_detector"]
+    environment:
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      TEMPO_URL: http://tempo:3200
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TELEMETRY_TOPIC: telemetry.detections
+      DEMO_CONFIG_PATH: /shared/demo.json
+      ANOMALY_POLL_SECONDS: "60"
+      ANOMALY_HISTORY_SECONDS: "7200"
+    volumes:
+      - demo-config:/shared:ro
+    depends_on:
+      telemetry-seed:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      loki:
+        condition: service_started
+      tempo:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    restart: on-failure
+
+  telemetry-consumer:
+    build:
+      context: ../../demo-services
+    command: ["python", "-m", "demo.telemetry_consumer"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TELEMETRY_TOPIC: telemetry.detections
+      DEAD_LETTER_TOPIC: telemetry.detections.dlq
+      TELEMETRY_CONSUMER_GROUP: telemetry-incident-consumer
+      API_URL: http://api:8080
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-project-one-dev-token}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: on-failure
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ../observability/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    depends_on:
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started
+    restart: on-failure
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+    volumes:
+      - ../observability/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    restart: on-failure
+
+  loki:
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - ../observability/loki.yaml:/etc/loki/local-config.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "3100:3100"
+    restart: on-failure
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ../observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "3200:3200"
+    restart: on-failure
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+      loki:
+        condition: service_started
+      tempo:
+        condition: service_started
+    restart: on-failure
+
+volumes:
+  postgres-data:
+  nats-data:
+  kafka-data:
+  prometheus-data:
+  grafana-data:
+  loki-data:
+  tempo-data:
+  demo-config:
